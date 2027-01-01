@@ -6,7 +6,7 @@ No server, no API key, no token bill — it all happens inside the user's browse
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/gzip-6.17%20kB-brightgreen" alt="gzip 6.17 kB" height="18">
+  <img src="https://img.shields.io/badge/gzip-6.25%20kB-brightgreen" alt="gzip 6.25 kB" height="18">
   <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="0 dependencies" height="18">
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6" alt="TypeScript strict" height="18">
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT license" height="18">
@@ -168,6 +168,9 @@ if ((await availability()) === 'downloadable') {
   new Agent({ onDownloadProgress: (p) => setProgress(Math.round(p * 100)) })
 }
 ```
+
+Agents and Task models attach `onDownloadProgress` only when the state just before creation is
+`downloadable` or `downloading`. Opening a new session for an `available` model skips progress events.
 
 ### Agent — one AI model
 

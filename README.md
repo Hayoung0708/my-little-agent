@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/gzip-6.17%20kB-brightgreen" alt="gzip 6.17 kB" height="18">
+  <img src="https://img.shields.io/badge/gzip-6.25%20kB-brightgreen" alt="gzip 6.25 kB" height="18">
   <img src="https://img.shields.io/badge/dependencies-0-brightgreen" alt="의존성 0개" height="18">
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6" alt="TypeScript strict" height="18">
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT license" height="18">
@@ -160,6 +160,9 @@ if ((await availability()) === 'downloadable') {
   new Agent({ onDownloadProgress: (p) => setProgress(Math.round(p * 100)) })
 }
 ```
+
+`onDownloadProgress`는 생성 직전 상태가 `downloadable` 또는 `downloading`일 때만 연결됩니다.
+이미 `available`인 모델은 새 세션을 열어도 진행률을 보내지 않습니다. Task 모델도 같습니다.
 
 ### Agent — AI 모델 한 명
 
