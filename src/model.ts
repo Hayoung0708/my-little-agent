@@ -1,6 +1,7 @@
 import type {
   Availability,
   CreateOptions,
+  DownloadMonitor,
   ExpectedIO,
   LanguageModelSession,
   LanguageModelStatic,
@@ -52,6 +53,20 @@ export interface SessionOptions extends Omit<CreateOptions, 'monitor'> {
   onDownloadProgress?: (loaded: number) => void
 }
 
+/** 캐시된 모델도 진행률 이벤트를 보내므로 다운로드가 필요한 경우에만 연결한다. */
+export function monitorOf(
+  state: Availability,
+  onDownloadProgress?: (loaded: number) => void,
+): ((monitor: DownloadMonitor) => void) | undefined {
+  if (!onDownloadProgress || (state !== 'downloadable' && state !== 'downloading'))
+    return undefined
+  return (monitor) => {
+    monitor.addEventListener('downloadprogress', (event) =>
+      onDownloadProgress(event.loaded),
+    )
+  }
+}
+
 /**
  * 세션 생성. monitor 콜백 배선을 대신 해준다.
  * 'downloadable' 상태면 이 호출에서 모델 다운로드가 시작되고, 끝날 때까지 resolve되지 않는다.
@@ -63,14 +78,15 @@ export async function createSession(
   if (!model) throw new UnavailableError()
 
   const { onDownloadProgress, ...rest } = options
-  return model.create({
-    ...rest,
-    monitor: onDownloadProgress
-      ? (monitor) => {
-          monitor.addEventListener('downloadprogress', (event) => {
-            onDownloadProgress(event.loaded)
-          })
-        }
-      : undefined,
-  })
+  if (!onDownloadProgress) return model.create(rest)
+
+  let state: Availability
+  try {
+    const { expectedInputs, expectedOutputs } = rest
+    state = await model.availability({ expectedInputs, expectedOutputs })
+  } catch {
+    // 진행률 조회가 실패해도 세션 생성 여부는 create()에 맡긴다.
+    return model.create(rest)
+  }
+  return model.create({ ...rest, monitor: monitorOf(state, onDownloadProgress) })
 }

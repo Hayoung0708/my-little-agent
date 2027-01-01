@@ -1,8 +1,8 @@
+import { monitorOf } from './model'
 import type { Runnable } from './agent'
 import type {
   Availability,
   DetectedLanguage,
-  DownloadMonitor,
   LanguageDetectorInstance,
   ProofreadResult,
   ProofreaderInstance,
@@ -60,28 +60,13 @@ export interface TaskRunnable extends Runnable {
   destroy: () => void
 }
 
-/** monitor 배선. model.ts의 createSession과 같은 방식이다. */
-function monitorOf(
-  onDownloadProgress?: (loaded: number) => void,
-): ((monitor: DownloadMonitor) => void) | undefined {
-  if (!onDownloadProgress) return undefined
-  return (monitor) => {
-    monitor.addEventListener('downloadprogress', (event) =>
-      onDownloadProgress(event.loaded),
-    )
-  }
-}
-
-/**
- * 쓸 수 있는지 확인한다.
- * 전역이 없어 undefined가 나오는 경우와 호출 자체가 실패하는 경우까지 전부 '못 씀'으로 본다.
- */
-async function usable(check: () => Promise<Availability> | undefined): Promise<boolean> {
+async function taskAvailability(
+  check: () => Promise<Availability>,
+): Promise<Availability> {
   try {
-    const availability = await check()
-    return availability !== undefined && availability !== 'unavailable'
+    return (await check()) ?? 'unavailable'
   } catch {
-    return false
+    return 'unavailable'
   }
 }
 
@@ -121,7 +106,7 @@ function lazyTask<TApi, TInstance extends Destroyable>(config: {
   label: string
   getApi: () => TApi | undefined
   availability: (api: TApi) => Promise<Availability>
-  create: (api: TApi) => Promise<TInstance>
+  create: (api: TApi, state: Availability) => Promise<TInstance>
   invoke: (instance: TInstance, input: string) => Promise<string>
   fallback?: Runnable
 }): LazyTask<TInstance> {
@@ -129,9 +114,12 @@ function lazyTask<TApi, TInstance extends Destroyable>(config: {
 
   const resolve = async (): Promise<TInstance> => {
     const api = config.getApi()
-    if (!api || !(await usable(() => config.availability(api))))
+    const state = api
+      ? await taskAvailability(() => config.availability(api))
+      : 'unavailable'
+    if (!api || state === 'unavailable')
       throw new Error(`${config.label}을(를) 사용할 수 없다.`)
-    instance ??= config.create(api)
+    instance ??= config.create(api, state)
     return instance
   }
 
@@ -141,11 +129,12 @@ function lazyTask<TApi, TInstance extends Destroyable>(config: {
     async run(input) {
       const api = config.getApi()
       if (!api) return unavailable(config.label, config.fallback, input)
-      if (!(await usable(() => config.availability(api))))
+      const state = await taskAvailability(() => config.availability(api))
+      if (state === 'unavailable')
         return unavailable(config.label, config.fallback, input)
 
       try {
-        instance ??= config.create(api)
+        instance ??= config.create(api, state)
         return await config.invoke(await instance, input)
       } catch (error) {
         // 실패한 인스턴스를 남기면 이후 호출이 전부 같은 실패를 재사용한다.
@@ -227,7 +216,8 @@ export function translator(options: TranslatorStepOptions): TaskRunnable {
       if (from === options.to) return input
 
       const pair = { sourceLanguage: from, targetLanguage: options.to }
-      if (!(await usable(() => api.availability(pair))))
+      const state = await taskAvailability(() => api.availability(pair))
+      if (state === 'unavailable')
         return unavailable(
           `Translator API(${from}→${options.to})`,
           options.fallback,
@@ -241,7 +231,7 @@ export function translator(options: TranslatorStepOptions): TaskRunnable {
           instance = api.create({
             ...pair,
             signal: options.signal,
-            monitor: monitorOf(options.onDownloadProgress),
+            monitor: monitorOf(state, options.onDownloadProgress),
           })
           cache.set(key, instance)
         }
@@ -265,11 +255,12 @@ export function translator(options: TranslatorStepOptions): TaskRunnable {
 async function detectTop(input: string, options: TaskOptions): Promise<string | null> {
   const api = globalThis.LanguageDetector
   if (!api) return null
-  if (!(await usable(() => api.availability()))) return null
+  const state = await taskAvailability(() => api.availability())
+  if (state === 'unavailable') return null
   try {
     const detector = await api.create({
       signal: options.signal,
-      monitor: monitorOf(options.onDownloadProgress),
+      monitor: monitorOf(state, options.onDownloadProgress),
     })
     try {
       return best(await detector.detect(input, { signal: options.signal }))
@@ -306,8 +297,8 @@ export function languageDetector(
     fallback,
     getApi: () => globalThis.LanguageDetector,
     availability: (api) => api.availability(create),
-    create: (api) =>
-      api.create({ ...create, signal, monitor: monitorOf(onDownloadProgress) }),
+    create: (api, state) =>
+      api.create({ ...create, signal, monitor: monitorOf(state, onDownloadProgress) }),
     invoke: async (instance, input) => {
       const top = best(await instance.detect(input, { signal }))
       // 결과가 비는 경우가 실제로 있다(너무 짧은 입력 등). 빈 문자열을 흘리면
@@ -345,8 +336,8 @@ export function summarizer(options: SummarizerStepOptions = {}): TaskRunnable {
     fallback,
     getApi: () => globalThis.Summarizer,
     availability: (api) => api.availability(create),
-    create: (api) =>
-      api.create({ ...create, signal, monitor: monitorOf(onDownloadProgress) }),
+    create: (api, state) =>
+      api.create({ ...create, signal, monitor: monitorOf(state, onDownloadProgress) }),
     invoke: (instance, input) => instance.summarize(input, { signal }),
   })
 }
@@ -377,8 +368,8 @@ export function writer(options: WriterStepOptions = {}): TaskRunnable {
     fallback,
     getApi: () => globalThis.Writer,
     availability: (api) => api.availability(create),
-    create: (api) =>
-      api.create({ ...create, signal, monitor: monitorOf(onDownloadProgress) }),
+    create: (api, state) =>
+      api.create({ ...create, signal, monitor: monitorOf(state, onDownloadProgress) }),
     invoke: (instance, input) => instance.write(input, { context, signal }),
   })
 }
@@ -409,8 +400,8 @@ export function rewriter(options: RewriterStepOptions = {}): TaskRunnable {
     fallback,
     getApi: () => globalThis.Rewriter,
     availability: (api) => api.availability(create),
-    create: (api) =>
-      api.create({ ...create, signal, monitor: monitorOf(onDownloadProgress) }),
+    create: (api, state) =>
+      api.create({ ...create, signal, monitor: monitorOf(state, onDownloadProgress) }),
     invoke: (instance, input) => instance.rewrite(input, { context, signal }),
   })
 }
@@ -450,8 +441,8 @@ export function proofreader(options: ProofreaderStepOptions = {}): ProofreaderRu
     fallback,
     getApi: () => globalThis.Proofreader,
     availability: (api) => api.availability(create),
-    create: (api) =>
-      api.create({ ...create, signal, monitor: monitorOf(onDownloadProgress) }),
+    create: (api, state) =>
+      api.create({ ...create, signal, monitor: monitorOf(state, onDownloadProgress) }),
     invoke: async (instance, input) =>
       (await instance.proofread(input, { signal })).correctedInput,
   })
